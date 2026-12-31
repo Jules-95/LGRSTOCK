@@ -72,6 +72,8 @@ const warnings = ref([])
 
 function handleFileChange(event) {
   selectedFile.value = event.target.files[0]
+  // Sans ça, resélectionner le même fichier après correction ne déclenche pas @change
+  event.target.value = ''
   successMessage.value = ''
   errorMessage.value = ''
   warnings.value = []
@@ -95,6 +97,8 @@ async function handleImport() {
   } catch (error) {
     errorMessage.value = error.message
     validationErrors.value = error.cause ?? []
+    // Fichier à corriger : on oblige à le resélectionner pour envoyer la version à jour
+    if (validationErrors.value.length > 0) selectedFile.value = null
   } finally {
     loading.value = false
   }

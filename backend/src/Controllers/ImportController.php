@@ -101,17 +101,33 @@ class ImportController
         }
 
         // Lire toutes les lignes
-        $rows = [];
+        $rows = []; // clé = numéro de ligne dans le fichier, pour les messages d'erreur
+        $formatErrors = [];
+        $line = 1; // ligne 1 = en-têtes
+
         while (($row = fgetcsv($handle, 0, ';')) !== false) {
+            $line++;
             if (count(array_filter($row)) === 0) continue; // ignorer lignes vides
-            $rows[] = array_combine($headers, $row);
+
+            // array_combine exige autant de valeurs que d'en-têtes
+            if (count($row) !== count($headers)) {
+                $formatErrors[] = "Ligne $line : " . count($row) . ' colonne(s) au lieu de ' . count($headers);
+                continue;
+            }
+
+            $rows[$line] = array_combine($headers, array_map('trim', $row));
         }
         fclose($handle);
+
+        if (!empty($formatErrors)) {
+            $this->sendResponse(422, true, 'Aucun produit importé. Corrigez ces lignes dans le fichier, puis sélectionnez-le à nouveau :', $formatErrors);
+            return;
+        }
 
         // PASSE 1 — Validation
         $errors = $this->validate($rows);
         if (!empty($errors)) {
-            $this->sendResponse(422, true, 'Erreurs de validation', $errors);
+            $this->sendResponse(422, true, 'Aucun produit importé. Corrigez ces lignes dans le fichier, puis sélectionnez-le à nouveau :', $errors);
             return;
         }
 
@@ -136,8 +152,21 @@ class ImportController
         $errors = [];
         $eansInFile = [];
 
-        foreach ($rows as $index => $row) {
-            $line = $index + 2; // +2 car ligne 1 = en-têtes
+        foreach ($rows as $line => $row) {
+            // Un CSV ne contient que du texte : (float) et (int) changeraient "abc" en 0 sans erreur.
+            // Contrôlé avant l'EAN pour signaler toutes les erreurs de la ligne en une fois.
+
+            // Prix : vide, ou nombre positif (virgule acceptée)
+            $prix = str_replace(',', '.', $row['prix'] ?? '');
+            if ($prix !== '' && (!is_numeric($prix) || $prix < 0)) {
+                $errors[] = "Ligne $line : prix invalide ({$row['prix']}) - nombre attendu, ex : 49,90";
+            }
+
+            // Quantité : vide, ou nombre entier positif
+            $quantite = $row['quantite'] ?? '';
+            if ($quantite !== '' && !ctype_digit($quantite)) {
+                $errors[] = "Ligne $line : quantité invalide ($quantite) - nombre entier attendu, ex : 10";
+            }
 
             $ean = trim($row['ean'] ?? '');
 

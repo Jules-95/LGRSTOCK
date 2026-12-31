@@ -78,7 +78,7 @@ class Product {
         $existing = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if ($existing) {
-            // CAS A : EAN existant → on ne recrée pas, on fixe la quantité du dépôt
+            // CAS A : EAN existant → on ne recrée pas, on ajoute la quantité au stock du dépôt
             $productId   = (int) $existing['id'];
             $libelleReel = $existing['libelle'];   // le vrai libellé en base
             $action      = 'updated';
@@ -219,12 +219,7 @@ class Product {
             ':id' => (int) $id
         ]);
 
-        $this->setDepotQuantite($id, $depot, $quantite);
-        $this->recalculerTotal($id);
-
-
-
-
+        $this->poserStockDepot($id, $depot, $quantite);
         } catch (PDOException $e) {
             if ($e->getCode() === '23000') {
                 throw new Exception("Ce code EAN est déja utilisé pour un autre produit");
@@ -279,7 +274,19 @@ class Product {
         // Etat réel après opération : le front affiche sans deviner
         return $this->findById($id);
     }
-    
+
+    /**
+     * Fixe le stock d'un dépôt (valeur absolue) puis recalcule le total.
+     * Utilisé par l'import CSV pour respecter l'invariant total = somme des dépôts.
+     * @param int $productId
+     * @param string $depot 'tours_nord' ou 'tours_centre'
+     * @param int $quantite
+     * @throws Exception si le dépôt est invalide
+     */
+    public function poserStockDepot($productId, $depot, $quantite) {
+        $this->setDepotQuantite($productId, $depot, $quantite);
+        $this->recalculerTotal($productId);
+    }
 
 /**
  * Recherche d'un produit selon critères

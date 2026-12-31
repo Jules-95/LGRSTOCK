@@ -131,6 +131,9 @@ class ImportController
             return;
         }
 
+        // À relever avant l'écriture : ensuite, l'ancien nom n'existe plus
+        $warnings = array_merge($warnings, $this->detecterRenommages($rows));
+
         // PASSE 2 — Insertion (tout ou rien) dans le dépôt de l'admin connecté
         $depot = $_SESSION['magasin'] ?? null;
 
@@ -207,6 +210,32 @@ class ImportController
         }
 
         return $errors;
+    }
+
+    /**
+     * Liste les produits existants dont le nom va changer avec l'import.
+     * N'empêche pas l'import : sert à prévenir l'utilisateur (EAN partagé par erreur, par exemple).
+     */
+    private function detecterRenommages(array $rows): array
+    {
+        $renommages = [];
+        $stmt = $this->pdo->prepare('SELECT libelle FROM products WHERE ean = :ean');
+
+        foreach ($rows as $line => $row) {
+            $ean     = str_pad($row['ean'], 13, '0', STR_PAD_LEFT);
+            $nouveau = $row['libelle'] ?? '';
+            if ($nouveau === '') continue; // pas de libellé dans le CSV : le nom ne change pas
+
+            $stmt->execute([':ean' => $ean]);
+            $ancien = $stmt->fetchColumn();
+
+            // Produit connu + nom différent (sans tenir compte des majuscules)
+            if ($ancien !== false && mb_strtolower($ancien, 'UTF-8') !== mb_strtolower($nouveau, 'UTF-8')) {
+                $renommages[] = "Ligne $line : « $ancien » a été renommé en « $nouveau » (EAN : $ean)";
+            }
+        }
+
+        return $renommages;
     }
 
     private function insertOrUpdate(array $rows, ?string $depot): int

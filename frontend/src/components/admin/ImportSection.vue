@@ -39,9 +39,13 @@
       {{ successMessage }}
     </p>
 
-    <!-- Warnings colonnes ignorées -->
-    <div v-if="warnings.length > 0" class="state-message state-message--warning">
-      ⚠️ {{ warnings[0] }}
+    <!-- Avertissements du dernier import : restent affichés jusqu'au clic sur Masquer -->
+    <div v-if="rapport" class="import-report">
+      <p class="report-title">À vérifier - import du {{ rapport.date }} ({{ rapport.fichier }})</p>
+      <ul>
+        <li v-for="(warning, index) in rapport.warnings" :key="index">{{ warning }}</li>
+      </ul>
+      <button type="button" class="btn-annuler" @click="masquerRapport">Masquer</button>
     </div>
 
     <!-- Erreurs de validation -->
@@ -68,7 +72,32 @@ const selectedFile = ref(null)
 const successMessage = ref('')
 const errorMessage = ref('')
 const validationErrors = ref([])
-const warnings = ref([])
+
+// Rapport gardé dans le navigateur (localStorage) : survit au changement de page et au rechargement
+const CLE_RAPPORT = 'lgr_rapport_import'
+const rapport = ref(lireRapport()) // { date, fichier, warnings } ou null
+
+function lireRapport() {
+  try {
+    return JSON.parse(localStorage.getItem(CLE_RAPPORT))
+  } catch {
+    return null
+  }
+}
+
+function enregistrerRapport(fichier, warnings) {
+  rapport.value = { date: new Date().toLocaleString('fr-FR'), fichier, warnings }
+  try {
+    localStorage.setItem(CLE_RAPPORT, JSON.stringify(rapport.value))
+  } catch {
+    // Stockage indisponible : le rapport reste au moins affiché à l'écran
+  }
+}
+
+function masquerRapport() {
+  rapport.value = null
+  localStorage.removeItem(CLE_RAPPORT)
+}
 
 function handleFileChange(event) {
   selectedFile.value = event.target.files[0]
@@ -76,7 +105,6 @@ function handleFileChange(event) {
   event.target.value = ''
   successMessage.value = ''
   errorMessage.value = ''
-  warnings.value = []
   validationErrors.value = []
 }
 
@@ -87,12 +115,12 @@ async function handleImport() {
   successMessage.value = ''
   errorMessage.value = ''
   validationErrors.value = []
-  warnings.value = []
 
   try {
     const result = await importProducts(selectedFile.value)
     successMessage.value = result.message
-    warnings.value = result.details ?? []
+    // Un import sans avertissement n'efface pas le rapport précédent
+    if (result.details?.length > 0) enregistrerRapport(selectedFile.value.name, result.details)
     selectedFile.value = null
   } catch (error) {
     errorMessage.value = error.message
@@ -178,6 +206,23 @@ async function handleImport() {
 .file-selected p {
   color: var(--color-text-dark);
   font-size: 0.9rem;
+}
+
+.import-report {
+  margin-top: 1rem;
+  padding: 1rem 1.5rem;
+  background: white;
+  border-radius: var(--radius-card);
+  border: 1.5px solid var(--color-primary);
+  color: var(--color-text-dark);
+  font-size: 0.9rem;
+}
+
+.report-title { font-weight: 500; }
+
+.import-report ul {
+  padding-left: 1.2rem;
+  margin: 0.5rem 0 1rem;
 }
 
 .validation-errors {

@@ -1,12 +1,16 @@
 <?php
 
+require_once __DIR__ . '/../Models/Product.php';
+
 class ImportController
 {
     private PDO $pdo;
+    private Product $productModel;
 
     public function __construct(PDO $pdo)
     {
         $this->pdo = $pdo;
+        $this->productModel = new Product($pdo);
     }
 
     public function import(): void
@@ -111,8 +115,18 @@ class ImportController
             return;
         }
 
-        // PASSE 2 — Insertion
-        $imported = $this->insertOrUpdate($rows);
+        // PASSE 2 — Insertion (tout ou rien) dans le dépôt de l'admin connecté
+        $depot = $_SESSION['magasin'] ?? null;
+
+        try {
+            $this->pdo->beginTransaction();
+            $imported = $this->insertOrUpdate($rows, $depot);
+            $this->pdo->commit();
+        } catch (Exception $e) {
+            $this->pdo->rollBack();
+            $this->sendResponse(400, true, 'Import annulé : ' . $e->getMessage());
+            return;
+        }
 
         $this->sendResponse(200, false, "$imported produit(s) importé(s) avec succès", $warnings);
     }
@@ -156,7 +170,7 @@ class ImportController
             $eansInFile[] = $ean;
 
             // Libellé obligatoire si EAN inconnu en base
-            $existsInDb = $this->eanExists($ean);
+            $existsInDb = $this->findIdByEan($ean) !== null;
             $libelle = trim($row['libelle'] ?? '');
             if (!$existsInDb && empty($libelle)) {
                 $errors[] = "Ligne $line : libellé obligatoire pour un nouveau produit (EAN : $ean)";
@@ -166,7 +180,7 @@ class ImportController
         return $errors;
     }
 
-    private function insertOrUpdate(array $rows): int
+    private function insertOrUpdate(array $rows, ?string $depot): int
     {
         $count = 0;
 
@@ -181,28 +195,31 @@ class ImportController
             $fournisseur     = trim($row['fournisseur'] ?? '') ?: null;
             $ref_fournisseur = trim($row['ref_fournisseur'] ?? '') ?: null;
             $prix     = isset($row['prix']) && $row['prix'] !== '' ? (float) str_replace(',', '.', $row['prix']) : null;
-            $quantite = isset($row['quantite']) && $row['quantite'] !== '' ? (int) $row['quantite'] : 0;
+            // null = colonne absente ou vide → on ne touche pas au stock
+            $quantite = isset($row['quantite']) && $row['quantite'] !== '' ? (int) $row['quantite'] : null;
 
-            $exists = $this->eanExists($ean);
+            $productId = $this->findIdByEan($ean);
 
-            if ($exists) {
-                // Mise à jour — on ne touche qu'aux champs présents
-                $fields = ['quantite = :quantite'];
-                $params = [':ean' => $ean, ':quantite' => $quantite];
+            if ($productId !== null) {
+                // Mise à jour — on ne touche qu'aux champs présents (le stock est géré plus bas)
+                $fields = [];
+                $params = [':ean' => $ean];
 
                 if ($libelle !== '')       { $fields[] = 'libelle = :libelle';               $params[':libelle'] = $libelle; }
                 if ($fournisseur !== null) { $fields[] = 'fournisseur = :fournisseur';         $params[':fournisseur'] = $fournisseur; }
                 if ($ref_fournisseur !== null) { $fields[] = 'ref_fournisseur = :ref_fournisseur'; $params[':ref_fournisseur'] = $ref_fournisseur; }
                 if ($prix !== null)        { $fields[] = 'prix = :prix';                      $params[':prix'] = $prix; }
 
-                $sql = 'UPDATE products SET ' . implode(', ', $fields) . ' WHERE ean = :ean';
-                $stmt = $this->pdo->prepare($sql);
-                $stmt->execute($params);
+                if (!empty($fields)) {
+                    $sql = 'UPDATE products SET ' . implode(', ', $fields) . ' WHERE ean = :ean';
+                    $stmt = $this->pdo->prepare($sql);
+                    $stmt->execute($params);
+                }
             } else {
-                // Insertion
+                // Insertion — le total est calculé depuis les dépôts juste après
                 $stmt = $this->pdo->prepare(
-                    'INSERT INTO products (ean, libelle, fournisseur, ref_fournisseur, prix, quantite)
-                     VALUES (:ean, :libelle, :fournisseur, :ref_fournisseur, :prix, :quantite)'
+                    'INSERT INTO products (ean, libelle, fournisseur, ref_fournisseur, prix)
+                     VALUES (:ean, :libelle, :fournisseur, :ref_fournisseur, :prix)'
                 );
                 $stmt->execute([
                     ':ean'             => $ean,
@@ -210,8 +227,13 @@ class ImportController
                     ':fournisseur'     => $fournisseur,
                     ':ref_fournisseur' => $ref_fournisseur,
                     ':prix'            => $prix,
-                    ':quantite'        => $quantite,
                 ]);
+                $productId = (int) $this->pdo->lastInsertId();
+            }
+
+            // Stock : dépôt de l'admin connecté + recalcul du total (méthodes du Model Product)
+            if ($quantite !== null) {
+                $this->productModel->poserStockDepot($productId, $depot, $quantite);
             }
 
             $count++;
@@ -220,11 +242,12 @@ class ImportController
         return $count;
     }
 
-    private function eanExists(string $ean): bool
+    private function findIdByEan(string $ean): ?int
     {
         $stmt = $this->pdo->prepare('SELECT id FROM products WHERE ean = :ean');
         $stmt->execute([':ean' => $ean]);
-        return $stmt->fetch() !== false;
+        $id = $stmt->fetchColumn();
+        return $id === false ? null : (int) $id;
     }
 
     private function sendResponse(int $status, bool $error, string $message, array $details = []): void
